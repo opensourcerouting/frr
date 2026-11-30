@@ -1328,6 +1328,71 @@ to affect how multicast RPF lookups are performed as described in :ref: `_pim-mu
    can be provided to filter routes that are imported into the main table.
 
 
+.. _zebra-southbound:
+
+Southbound (vendor data plane) module
+=====================================
+
+The southbound module (``zebra_southbound``) replaces the netlink sockets used
+by *zebra* with a single stream (TCP or unix) connection to an external
+(vendor) data plane, a netlink proxy: *zebra* writes its netlink messages to
+the connection as they are, and the data plane sends back the answers and the
+notifications (every netlink message).
+
+The module is built by default on Linux (unless FRR is configured with
+:option:`configure --disable-zebra-southbound`) and is loaded at *zebra*
+startup with the ``-M`` option (see :ref:`loadable-module-support`)::
+
+   -M southbound:[read-write:]<type>:<address>[:<port>]
+
+``<type>`` is ``ipv4c``, ``ipv6c`` or ``unixc`` (*zebra* connects to the
+data plane, listening is not supported). IPv6 addresses must be enclosed in
+brackets (e.g. ``ipv6c:[::1]``). The port does not apply to unix sockets.
+When the port is omitted the default TCP port ``2630`` is used. The address is
+mandatory: if it is missing or invalid the module fails to load and *zebra*
+exits.
+
+*zebra* waits for the data plane during startup and when the connection is
+lost it reconnects (retrying every 5 seconds). While it is disconnected the
+*zebra* main thread only answers the ``watchfrr`` aliveness checks. Nothing
+is synchronized again after a reconnection: the data plane is expected to
+keep its state.
+
+By default the data plane is read only (production mode): *zebra* learns the
+interfaces, addresses, routes, rules and neighbors from it, but doesn't change
+them (only information requests are sent). The routes reach the data plane
+through FPM (see :ref:`zebra-fib-push-interface`). With the ``read-write:``
+prefix (development mode) *zebra* also programs the data plane (addresses,
+routes, neighbors, etc.) through the connection, like it does with the Linux
+kernel.
+
+Examples (quote the IPv6 brackets, shells treat them as patterns)::
+
+   # Connect to a data plane listening on 127.0.0.1 port 2630
+   zebra -M southbound:ipv4c:127.0.0.1 -M dplane_fpm_nl
+
+   # Development mode, data plane listening on ::1 port 3000
+   zebra -M 'southbound:read-write:ipv6c:[::1]:3000'
+
+When the module is loaded:
+
+- Next hop objects and netconf are not used.
+- Routes learned from the data plane get their type from the route protocol
+  and their administrative distance from the most significant byte of the
+  route metric (like the kernel routes).
+- Next hops added with ``NLM_F_APPEND`` are merged into the existing route,
+  and route deletes with ``NLM_F_APPEND`` only remove the given next hop.
+- Static routes belong to the data plane: they are not removed when
+  *staticd* disconnects.
+- Connected routes are installed with the protocol ``200`` and route deletes
+  carry the whole route (development mode).
+
+.. warning::
+
+   The data plane connection is not authenticated: only connect to addresses
+   (or unix socket paths) that other hosts and unprivileged users can't
+   take over.
+
 .. _zebra-fib-push-interface:
 
 zebra FIB push interface

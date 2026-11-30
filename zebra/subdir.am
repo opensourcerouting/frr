@@ -254,6 +254,14 @@ zebra_zebra_SOURCES += \
 	# end
 endif
 
+if ZEBRA_SOUTHBOUND
+module_LTLIBRARIES += zebra/zebra_southbound.la
+
+zebra_zebra_southbound_la_SOURCES = zebra/zebra_southbound.c
+zebra_zebra_southbound_la_LDFLAGS = $(MODULE_LDFLAGS)
+zebra_zebra_southbound_la_LIBADD  =
+endif
+
 if DP_DPDK
 module_LTLIBRARIES += zebra/zebra_dplane_dpdk.la
 endif
