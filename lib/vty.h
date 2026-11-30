@@ -370,6 +370,7 @@ extern uint mgmt_daemons_count;
 extern void vty_init(struct event_loop *m, bool do_command_logging);
 extern void vty_init_vtysh(void);
 extern void vty_terminate(void);
+extern void vtysh_aliveness_poll(int timeout);
 extern void vty_reset(void);
 extern struct vty *vty_new(void);
 extern struct vty *vty_stdio(void (*atclose)(int isexit));

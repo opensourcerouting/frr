@@ -3558,3 +3558,124 @@ void vty_terminate(void)
 
 	vty_serv_stop();
 }
+
+/* Look for an aliveness check (`echo` command) and answer it. */
+static void vtysh_aliveness_peek(struct vty *vty)
+{
+	ssize_t rbytes;
+	char buf[64];
+
+	rbytes = recv(vty->fd, buf, sizeof(buf) - 1, MSG_PEEK | MSG_DONTWAIT);
+	/* On failure do nothing and let regular vty flow handle it. */
+	if (rbytes <= 0)
+		return;
+
+	buf[rbytes] = 0;
+	if (strcasestr(buf, "echo") == NULL)
+		return;
+
+	event_execute(vty_master, vtysh_read, vty, vty->fd, NULL);
+}
+
+/*
+ * Keep answering the vtysh aliveness checks (`watchfrr` pings) while the
+ * daemon main thread is blocked (for example waiting for a data plane to
+ * come back), so it doesn't get marked as hanged.
+ *
+ * Only the `echo` commands are executed, other commands are left to the
+ * regular vty processing. Must be called from the vty (main) pthread.
+ *
+ * \param timeout amount of milliseconds to keep polling.
+ */
+void vtysh_aliveness_poll(int timeout)
+{
+	struct vty_serv *serv;
+	struct vty *cli;
+	size_t fd_pos;
+	size_t fd_total;
+	int events;
+	int remaining = timeout;
+	struct timespec tv_begin, tv_end, tv_diff;
+	struct pollfd fds[64];
+
+	clock_gettime(CLOCK_MONOTONIC, &tv_begin);
+
+	do {
+		/* Poll servers for new vtysh clients. */
+		memset(fds, 0, sizeof(fds));
+		fd_pos = 0;
+		frr_each (vtyservs, vty_servs, serv) {
+			if (fd_pos >= array_size(fds))
+				break;
+			if (!serv->vtysh || serv->t_accept == NULL)
+				continue;
+
+			fds[fd_pos].fd = serv->sock;
+			fds[fd_pos].events = POLLIN;
+			fd_pos++;
+		}
+
+		fd_total = fd_pos;
+
+		events = poll(fds, fd_total, remaining);
+		if (events == -1) {
+			if (errno == EINTR)
+				goto check_time;
+
+			zlog_debug("%s: poll: %s", __func__, safe_strerror(errno));
+			return;
+		}
+		for (fd_pos = 0; events > 0 && fd_pos < fd_total; fd_pos++) {
+			if ((fds[fd_pos].revents & POLLIN) != POLLIN)
+				continue;
+
+			frr_each (vtyservs, vty_servs, serv) {
+				if (!serv->vtysh || serv->t_accept == NULL)
+					continue;
+				if (serv->sock != fds[fd_pos].fd)
+					continue;
+
+				event_execute(vty_master, vtysh_accept, serv, serv->sock, NULL);
+			}
+		}
+
+		/* Poll clients for new commands. */
+		memset(fds, 0, sizeof(fds));
+		fd_pos = 0;
+		frr_each (vtys, vtysh_sessions, cli) {
+			if (fd_pos >= array_size(fds))
+				break;
+			if (cli->t_read == NULL)
+				continue;
+
+			fds[fd_pos].fd = cli->fd;
+			fds[fd_pos].events = POLLIN;
+			fd_pos++;
+		}
+
+		fd_total = fd_pos;
+
+		events = poll(fds, fd_total, 0);
+		if (events == -1 && errno != EINTR) {
+			zlog_debug("%s: poll: %s", __func__, safe_strerror(errno));
+			return;
+		}
+		for (fd_pos = 0; events > 0 && fd_pos < fd_total; fd_pos++) {
+			if ((fds[fd_pos].revents & POLLIN) != POLLIN)
+				continue;
+
+			frr_each_safe (vtys, vtysh_sessions, cli) {
+				if (cli->fd != fds[fd_pos].fd)
+					continue;
+
+				vtysh_aliveness_peek(cli);
+			}
+		}
+
+check_time:
+		/* Check if enough time elapsed. */
+		clock_gettime(CLOCK_MONOTONIC, &tv_end);
+		timespecsub(&tv_end, &tv_begin, &tv_diff);
+		remaining = timeout - (int)(tv_diff.tv_sec * 1000 + tv_diff.tv_nsec / 1000000);
+	} while (remaining > 0);
+}
