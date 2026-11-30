@@ -50,6 +50,7 @@
 #include "zebra/zserv.h"          /* for zserv */
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_errors.h"   /* for error messages */
+#include "zebra/zebra_southbound.h"
 
 #ifndef VTYSH_EXTRACT_PL
 #include "zebra/zserv_clippy.c"
@@ -656,8 +657,14 @@ static void zserv_client_free(struct zserv *client)
 				zebra_mpls_client_cleanup_vrf_label(
 					client->proto);
 
-				nroutes = rib_score_proto(client->proto,
-							  client->instance);
+				/*
+				 * Southbound: static routes belong to
+				 * the data plane.
+				 */
+				if (zebra_sb_enabled() && client->proto == ZEBRA_ROUTE_STATIC)
+					nroutes = 0;
+				else
+					nroutes = rib_score_proto(client->proto, client->instance);
 			}
 			zlog_notice(
 				"client %d disconnected %lu %s routes removed from the rib",

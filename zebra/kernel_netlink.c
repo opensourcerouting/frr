@@ -41,6 +41,7 @@
 #include "zebra/zebra_errors.h"
 #include "zebra/ge_netlink.h"
 #include "zebra/zebra_trace.h"
+#include "zebra/zebra_southbound.h"
 
 #ifndef SO_RCVBUFFORCE
 #define SO_RCVBUFFORCE  (33)
@@ -385,8 +386,7 @@ static int netlink_socket(struct nlsock *nl, unsigned long groups,
  * Dispatch an incoming netlink message; used by the dataplane pthread's
  * netlink event reader code.
  */
-static int dplane_netlink_information_fetch(struct nlmsghdr *h, ns_id_t ns_id, int startup,
-					    void *arg)
+int dplane_netlink_information_fetch(struct nlmsghdr *h, ns_id_t ns_id, int startup, void *arg)
 {
 	/*
 	 * Dispatch the incoming messages that the dplane pthread handles
@@ -868,8 +868,8 @@ static bool netlink_error_is_expected(const struct nlsock *nl, int msg_type, int
  * set regardless of the return value, so callers can see the errno for errors
  * that are ignored as well.
  */
-static int netlink_parse_error(const struct nlsock *nl, struct nlmsghdr *h, bool is_cmd,
-			       bool startup, int *nl_errno)
+int netlink_parse_error(const struct nlsock *nl, struct nlmsghdr *h, bool is_cmd, bool startup,
+			int *nl_errno)
 {
 	struct nlmsgerr *err = (struct nlmsgerr *)NLMSG_DATA(h);
 	int errnum = err->error;
@@ -982,6 +982,9 @@ int netlink_parse_info(netlink_parse_filter_t filter, struct nlsock *nl,
 	int ret = 0;
 	int error;
 	int read_in = 0;
+
+	if (zebra_sb_enabled())
+		return zebra_southbound.parse_info(filter, nl, startup, arg, nl_err);
 
 	while (1) {
 		struct sockaddr_nl snl;
@@ -1099,6 +1102,9 @@ static int netlink_talk_info(netlink_parse_filter_t filter, struct nlmsghdr *n,
 {
 	struct nlsock *nl;
 
+	if (zebra_sb_enabled())
+		return zebra_southbound.talk_info(filter, n, dp_info, startup, arg, nl_err);
+
 	nl = kernel_netlink_nlsock_lookup(dp_info->sock);
 	n->nlmsg_seq = dp_info->seq;
 	n->nlmsg_pid = nl->snl.nl_pid;
@@ -1171,6 +1177,9 @@ int ge_netlink_talk(netlink_parse_filter_t filter, struct nlmsghdr *n, struct ze
 int netlink_request(struct nlsock *nl, void *req)
 {
 	struct nlmsghdr *n = (struct nlmsghdr *)req;
+
+	if (zebra_sb_enabled())
+		return zebra_southbound.request(nl, req);
 
 	/* Check netlink socket. */
 	if (nl->sock < 0) {
@@ -1399,18 +1408,26 @@ static void nl_batch_send(struct nl_batch *bth)
 				   __func__, nl->name, bth->curlen,
 				   bth->msgcnt);
 
-		if (netlink_send_msg(nl, bth->buf, bth->curlen) == -1) {
-			err = true;
-			err_errno = errno;
-		}
-
 		/*
-		 * If reading the responses fails, nl_batch_read_resp() has
-		 * already marked and moved all of the contexts.
+		 * The data plane answers are handled as notifications: there
+		 * is no per context status.
 		 */
-		if (!err) {
-			if (nl_batch_read_resp(bth, nl) == -1)
+		if (zebra_sb_enabled()) {
+			zebra_southbound.send_msg(nl, bth->buf, bth->curlen);
+		} else {
+			if (netlink_send_msg(nl, bth->buf, bth->curlen) == -1) {
 				err = true;
+				err_errno = errno;
+			}
+
+			/*
+			 * If reading the responses fails, nl_batch_read_resp()
+			 * has already marked and moved all of the contexts.
+			 */
+			if (!err) {
+				if (nl_batch_read_resp(bth, nl) == -1)
+					err = true;
+			}
 		}
 	}
 
@@ -1491,6 +1508,9 @@ enum netlink_msg_status netlink_batch_add_msg(
 static enum netlink_msg_status nl_put_msg(struct nl_batch *bth,
 					  struct zebra_dplane_ctx *ctx)
 {
+	if (zebra_southbound.skip_ctx && zebra_southbound.skip_ctx(ctx))
+		return FRR_NETLINK_SUCCESS;
+
 	switch (dplane_ctx_get_op(ctx)) {
 
 	case DPLANE_OP_ROUTE_INSTALL:
@@ -1667,7 +1687,7 @@ struct nlsock *kernel_netlink_nlsock_lookup(int sock)
 }
 
 /* Insert nlsock entry into hash */
-static void kernel_netlink_nlsock_insert(struct nlsock *nls)
+void kernel_netlink_nlsock_insert(struct nlsock *nls)
 {
 	NLSOCK_LOCK();
 	(void)hash_get(nlsock_hash, nls, hash_alloc_intern);
@@ -1675,7 +1695,7 @@ static void kernel_netlink_nlsock_insert(struct nlsock *nls)
 }
 
 /* Remove nlsock entry from hash */
-static void kernel_netlink_nlsock_remove(struct nlsock *nls)
+void kernel_netlink_nlsock_remove(struct nlsock *nls)
 {
 	NLSOCK_LOCK();
 	(void)hash_release(nlsock_hash, nls);
@@ -1785,6 +1805,13 @@ void kernel_init(struct zebra_ns *zns)
 #if defined SOL_NETLINK
 	int one, ret, grp;
 #endif
+
+	/* All netlink traffic goes to the data plane connection. */
+	if (zebra_sb_enabled()) {
+		zebra_southbound.init(zns);
+		rt_netlink_init();
+		return;
+	}
 
 	/* ----------------------------------------------------------------
 	 * Compute multicast group membership bitmasks.
@@ -1928,6 +1955,11 @@ static void kernel_nlsock_fini(struct nlsock *nls)
 
 void kernel_terminate(struct zebra_ns *zns, bool complete)
 {
+	if (zebra_sb_enabled()) {
+		zebra_southbound.terminate(zns, complete);
+		return;
+	}
+
 	kernel_nlsock_fini(&zns->netlink_cmd);
 
 	kernel_nlsock_fini(&zns->netlink_dplane_in);

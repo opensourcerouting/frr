@@ -44,6 +44,8 @@ extern "C" {
 #define RTPROT_ZSTATIC     196
 #define RTPROT_OPENFABRIC  197
 #define RTPROT_SRTE        198
+/* Vendor southbound: connected routes (see zebra2proto). */
+#define RTPROT_CONNECTED 200
 
 void rt_netlink_init(void);
 

@@ -116,6 +116,13 @@ extern void netlink_set_batch_buffer_size(uint32_t size, uint32_t threshold,
 					  bool set);
 
 extern struct nlsock *kernel_netlink_nlsock_lookup(int sock);
+extern void kernel_netlink_nlsock_insert(struct nlsock *nls);
+extern void kernel_netlink_nlsock_remove(struct nlsock *nls);
+
+extern int dplane_netlink_information_fetch(struct nlmsghdr *h, ns_id_t ns_id, int startup,
+					    void *arg);
+extern int netlink_parse_error(const struct nlsock *nl, struct nlmsghdr *h, bool is_cmd,
+			       bool startup, int *nl_errno);
 
 #ifdef __cplusplus
 }

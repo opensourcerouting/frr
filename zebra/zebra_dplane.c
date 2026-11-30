@@ -30,6 +30,7 @@
 #include "zebra/zebra_neigh.h"
 #include "zebra/zebra_tc.h"
 #include "zebra/zebra_trace.h"
+#include "zebra/zebra_southbound.h"
 #include "printfrr.h"
 
 /* Memory types */
@@ -7735,6 +7736,13 @@ static void dplane_incoming_request(struct event *event)
  */
 static void dplane_kernel_info_request(struct dplane_zns_info *zi)
 {
+	/*
+	 * The southbound connection is read by the zebra main
+	 * pthread and it does not support netconf.
+	 */
+	if (zebra_sb_enabled())
+		return;
+
 	/* If we happen to encounter an enabled zns before the dplane
 	 * pthread is running, we'll initiate this later on.
 	 */
@@ -9193,6 +9201,10 @@ void zebra_dplane_start(void)
 	/* Enqueue requests and reads if necessary */
 	frr_each (zns_info_list, &zdplane_info.dg_zns_list, zi) {
 #if defined(HAVE_NETLINK)
+		/* See `dplane_kernel_info_request`. */
+		if (zebra_sb_enabled())
+			continue;
+
 		event_add_read(zdplane_info.dg_master, dplane_incoming_read, zi,
 			       zi->info.sock, &zi->t_read);
 		dplane_kernel_info_request(zi);
