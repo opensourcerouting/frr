@@ -8,6 +8,7 @@
 #include <pthread.h>
 #include "lib/frratomic.h"
 #include "lib/hook.h"
+#include "lib/lib_errors.h"
 
 #include "zebra_router.h"
 #include "zebra_pbr.h"
@@ -19,6 +20,7 @@
 #include "debug.h"
 #include "zebra_script.h"
 #include "wheel.h"
+#include "zebra_southbound.h"
 
 DEFINE_MTYPE_STATIC(ZEBRA, RIB_TABLE_INFO, "RIB table info");
 DEFINE_MTYPE_STATIC(ZEBRA, ZEBRA_RT_TABLE, "Zebra VRF table");
@@ -270,9 +272,33 @@ bool zebra_router_notify_on_ack(void)
 	return !zrouter.zav.asic_offloaded || zrouter.zav.notify_on_ack;
 }
 
+struct zebra_sb_cbs zebra_southbound;
+
+void zebra_sb_check(void)
+{
+	if (!zebra_sb_enabled())
+		return;
+
+	if (zebra_southbound.terminate == NULL || zebra_southbound.request == NULL ||
+	    zebra_southbound.parse_info == NULL || zebra_southbound.talk_info == NULL ||
+	    zebra_southbound.send_msg == NULL) {
+		flog_err(EC_LIB_DEVELOPMENT, "%s: southbound is missing mandatory handlers",
+			 __func__);
+		abort();
+	}
+
+#ifndef HAVE_NETLINK
+	flog_err(EC_LIB_DEVELOPMENT, "%s: southbound requires netlink", __func__);
+	abort();
+#endif /* HAVE_NETLINK */
+}
+
 void zebra_router_init(bool asic_offload, bool notify_on_ack, bool v6_with_v4_nexthop,
 		       bool nexthop_weight_16_bit)
 {
+	/* The southbound modules were loaded (`frr_init`). */
+	zebra_sb_check();
+
 	zrouter.sequence_num = 0;
 
 	zrouter.protodown_r_bit = FRR_PROTODOWN_REASON_DEFAULT_BIT;

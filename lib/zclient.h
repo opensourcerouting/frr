@@ -594,6 +594,16 @@ struct zapi_route {
 #define ZEBRA_FLAG_TABLEID 0x800
 
 #define ZEBRA_FLAG_USE_RECURSIVE_WEIGHT 0x1000
+/*
+ * Vendor southbound: the route was learned while (re)synchronizing with the
+ * data plane, used to find the routes that no longer exist there.
+ */
+#define ZEBRA_FLAG_SYNC_ROUTE 0x2000
+/*
+ * Vendor southbound: the data plane appended next hops to an existing route
+ * (NLM_F_APPEND) instead of replacing it.
+ */
+#define ZEBRA_FLAG_APPEND_ROUTE 0x4000
 
 	/* The older XXX_MESSAGE flags live here */
 	uint32_t message;

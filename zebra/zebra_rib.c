@@ -53,6 +53,7 @@
 #include "zebra/zebra_neigh.h"
 #include "zebra/zebra_script.h"
 #include "zebra/zebra_tc.h"
+#include "zebra/zebra_southbound.h"
 
 DEFINE_MGROUP(ZEBRA, "zebra");
 
@@ -2710,6 +2711,142 @@ static void early_route_memory_free(struct zebra_early_route *ere)
 	XFREE(MTYPE_WQ_WRAPPER, ere);
 }
 
+/*
+ * Southbound: the data plane appended next hops (NLM_F_APPEND) to an
+ * existing route. Merge the existing route next hops into the incoming route
+ * (which is going to replace it).
+ *
+ * Returns `false` on failure.
+ */
+static bool rib_sb_append_nexthop(afi_t afi, struct route_entry *re, struct route_node *rn)
+{
+	struct nhg_hash_entry *nhe;
+	struct nexthop_group *nhg;
+	struct route_entry *same;
+	struct nexthop *nha, *nhb;
+	bool found = false;
+	int copy_count = 0;
+
+	/* Look up the route that matches the entry we want to append. */
+	RNODE_FOREACH_RE (rn, same) {
+		if (CHECK_FLAG(same->status, ROUTE_ENTRY_REMOVED))
+			continue;
+		if (same->type != re->type)
+			continue;
+		if (same->instance != re->instance)
+			continue;
+		if (re->type == ZEBRA_ROUTE_STATIC &&
+		    (same->distance != re->distance || same->metric != re->metric))
+			continue;
+		if (same->type == ZEBRA_ROUTE_KERNEL && same->metric != re->metric)
+			continue;
+		if (CHECK_FLAG(re->flags, ZEBRA_FLAG_RR_USE_DISTANCE) &&
+		    same->distance != re->distance)
+			continue;
+
+		found = true;
+		break;
+	}
+
+	/* This is a new route, don't attempt to append it anywhere. */
+	if (!found) {
+		UNSET_FLAG(re->flags, ZEBRA_FLAG_APPEND_ROUTE);
+		return true;
+	}
+
+	/*
+	 * To append a next hop to a group we create a new group with the
+	 * incoming next hops and all non duplicated ones of the previous
+	 * group.
+	 */
+	nhg = nexthop_group_new();
+	nexthop_group_copy(nhg, &re->nhe->nhg);
+	for (nha = same->nhe->nhg.nexthop; nha; nha = nha->next) {
+		found = false;
+		for (nhb = nhg->nexthop; nhb; nhb = nhb->next) {
+			if (!nexthop_same(nha, nhb))
+				continue;
+
+			found = true;
+			break;
+		}
+		if (found)
+			continue;
+
+		nexthop_group_add_sorted(nhg, nexthop_dup(nha, NULL));
+		copy_count++;
+	}
+	for (nha = nhg->nexthop; nha; nha = nha->next)
+		SET_FLAG(nha->flags, NEXTHOP_FLAG_FIB);
+
+	if (IS_ZEBRA_DEBUG_RIB)
+		zlog_debug("%s: %pRN copied %d next hops from previous group", __func__, rn,
+			   copy_count);
+
+	nhe = zebra_nhg_rib_find(0, nhg, afi, ZEBRA_ROUTE_NHG);
+	nexthop_group_delete(&nhg);
+	if (nhe == NULL) {
+		flog_err(EC_ZEBRA_TABLE_LOOKUP_FAILED,
+			 "%s: failed to find/create next hop group for %pRN", __func__, rn);
+		return false;
+	}
+
+	route_entry_update_nhe(re, nhe);
+	return true;
+}
+
+/*
+ * Southbound: the data plane removed one next hop (NLM_F_APPEND
+ * delete) of a route. The route node lock is released.
+ */
+static void rib_sb_delete_nexthop(afi_t afi, struct route_node *rn, struct route_entry *re,
+				  const struct nexthop *nh)
+{
+	struct nhg_hash_entry *nhe;
+	struct nexthop_group *nhg;
+	struct nexthop *nha;
+
+	/*
+	 * To remove a next hop from a group we need to create a new one
+	 * with all next hops except the one we want to remove.
+	 */
+	nhg = nexthop_group_new();
+	for (nha = re->nhe->nhg.nexthop; nha; nha = nha->next) {
+		if (nexthop_same(nha, nh))
+			continue;
+
+		nexthop_group_add_sorted(nhg, nexthop_dup(nha, NULL));
+	}
+
+	/* Easiest case: no next hops left, delete the route. */
+	if (nhg->nexthop == NULL) {
+		nexthop_group_delete(&nhg);
+		rib_delnode(rn, re);
+		route_unlock_node(rn);
+		return;
+	}
+
+	for (nha = nhg->nexthop; nha; nha = nha->next)
+		SET_FLAG(nha->flags, NEXTHOP_FLAG_FIB);
+
+	nhe = zebra_nhg_rib_find(0, nhg, afi, ZEBRA_ROUTE_NHG);
+	nexthop_group_delete(&nhg);
+	if (nhe == NULL) {
+		flog_err(EC_ZEBRA_TABLE_LOOKUP_FAILED,
+			 "%s: failed to find/create next hop group for %pRN", __func__, rn);
+		route_unlock_node(rn);
+		return;
+	}
+
+	if (IS_ZEBRA_DEBUG_RIB)
+		zlog_debug("%s: %pRN removed next hop %pNHv", __func__, rn, nh);
+
+	route_entry_update_nhe(re, nhe);
+	SET_FLAG(re->status, ROUTE_ENTRY_CHANGED);
+	rib_queue_add(rn);
+	route_unlock_node(rn);
+}
+
 static void process_subq_early_route_add(struct zebra_early_route *ere)
 {
 	struct route_entry *re = ere->re;
@@ -2817,6 +2954,37 @@ static void process_subq_early_route_add(struct zebra_early_route *ere)
 	rn = srcdest_rnode_get(table, &ere->p,
 			       ere->src_p_provided ? &ere->src_p : NULL);
 
+	/* Route read while synchronizing with the data plane. */
+	if (CHECK_FLAG(re->flags, ZEBRA_FLAG_SYNC_ROUTE)) {
+		UNSET_FLAG(re->flags, ZEBRA_FLAG_SYNC_ROUTE);
+
+		RNODE_FOREACH_RE (rn, same) {
+			if (CHECK_FLAG(same->status, ROUTE_ENTRY_REMOVED))
+				continue;
+			if (!rib_compare_routes(re, same, ere->replace))
+				continue;
+
+			/*
+			 * Exact match, lets free the incoming route to not
+			 * lose information (e.g. uptime).
+			 */
+			route_entry_update_nhe(re, NULL);
+			route_unlock_node(rn);
+			early_route_memory_free(ere);
+			return;
+		}
+		same = NULL;
+	}
+
+	/* We've got an append message, deal with it properly. */
+	if (CHECK_FLAG(re->flags, ZEBRA_FLAG_APPEND_ROUTE) &&
+	    !rib_sb_append_nexthop(ere->afi, re, rn)) {
+		route_entry_update_nhe(re, NULL);
+		route_unlock_node(rn);
+		early_route_memory_free(ere);
+		return;
+	}
+
 	/*
 	 * If same type of route are installed, treat it as a implicit
 	 * withdraw. If the user has specified the No route replace semantics
@@ -2828,6 +2996,11 @@ static void process_subq_early_route_add(struct zebra_early_route *ere)
 			continue;
 		}
 
+		/* Don't merge static routes with different distance/metric. */
+		if (zebra_sb_enabled() && re->type == ZEBRA_ROUTE_STATIC &&
+		    (same->distance != re->distance || same->metric != re->metric))
+			continue;
+
 		/* Compare various route_entry properties */
 		if (rib_compare_routes(re, same, ere->replace)) {
 			same_count++;
@@ -2838,6 +3011,9 @@ static void process_subq_early_route_add(struct zebra_early_route *ere)
 	}
 
 	same = first_same;
+
+	/* If not treated here, then we are adding new entry. */
+	UNSET_FLAG(re->flags, ZEBRA_FLAG_APPEND_ROUTE);
 
 	if (!ere->startup && (re->flags & ZEBRA_FLAG_SELFROUTE) && zrouter.zav.asic_offloaded) {
 		struct route_entry *entry;
@@ -3155,6 +3331,19 @@ static void process_subq_early_route_delete(struct zebra_early_route *ere)
 		}
 	} else {
 		struct nexthop *tmp_nh;
+
+		/* The data plane wants to delete a specific next hop. */
+		if (CHECK_FLAG(ere->re->flags, ZEBRA_FLAG_APPEND_ROUTE) && nh) {
+			for (tmp_nh = same->nhe->nhg.nexthop; tmp_nh; tmp_nh = tmp_nh->next) {
+				if (nexthop_same_no_labels(tmp_nh, nh))
+					break;
+			}
+			if (tmp_nh) {
+				rib_sb_delete_nexthop(ere->afi, rn, same, tmp_nh);
+				early_route_memory_free(ere);
+				return;
+			}
+		}
 
 		if (ere->fromkernel &&
 		    CHECK_FLAG(ere->re->flags, ZEBRA_FLAG_SELFROUTE) &&
@@ -5397,6 +5586,10 @@ static void rib_process_kernel_route_notif(struct zebra_dplane_ctx *ctx)
 
 		if (!nhe_id)
 			zserv_nexthop_num_warn(__func__, p, nhop_num);
+
+		/* Mark the routes read from the data plane during startup. */
+		if (zebra_sb_enabled() && startup)
+			SET_FLAG(flags, ZEBRA_FLAG_SYNC_ROUTE);
 
 		if (nhe_id || ng) {
 			re = zebra_rib_route_entry_new(vrf_id, proto, 0, flags, nhe_id, table,

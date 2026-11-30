@@ -187,6 +187,7 @@ nobase_pkginclude_HEADERS += \
 	zebra/zebra_routemap_nb.h \
 	zebra/zebra_router.h \
 	zebra/zebra_script.h \
+	zebra/zebra_southbound.h \
 	zebra/zebra_srte.h \
 	zebra/zebra_tc.h \
 	zebra/zebra_trace.h \

@@ -71,6 +71,7 @@
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_trace.h"
 #include "zebra/zebra_neigh.h"
+#include "zebra/zebra_southbound.h"
 #include "lib/srv6.h"
 
 #ifndef AF_MPLS
@@ -292,6 +293,12 @@ int zebra2proto(int proto)
 		proto = RTPROT_ZEBRA;
 		break;
 	case ZEBRA_ROUTE_CONNECT:
+		/* Let the data plane tell connected routes apart. */
+		if (zebra_sb_enabled()) {
+			proto = RTPROT_CONNECTED;
+			break;
+		}
+		fallthrough;
 	case ZEBRA_ROUTE_LOCAL:
 	case ZEBRA_ROUTE_KERNEL:
 		proto = RTPROT_KERNEL;
@@ -373,6 +380,7 @@ static inline int proto2zebra(int proto, int family, bool is_nexthop)
 	case RTPROT_NTK:
 	case RTPROT_MROUTED:
 	case RTPROT_KEEPALIVED:
+	case RTPROT_CONNECTED:
 	case RTPROT_OPENR:
 		proto = ZEBRA_ROUTE_KERNEL;
 		break;
@@ -864,8 +872,13 @@ static int netlink_route_read_unicast_ctx(struct nlmsghdr *h, ns_id_t ns_id,
 	if (rtm->rtm_flags & RTM_F_OFFLOAD_FAILED)
 		flags |= ZEBRA_FLAG_OFFLOAD_FAILED;
 
-	if (h->nlmsg_flags & NLM_F_APPEND)
-		flags |= ZEBRA_FLAG_OUTOFSYNC;
+	if (h->nlmsg_flags & NLM_F_APPEND) {
+		/* The data plane appends next hops to existing routes. */
+		if (zebra_sb_enabled())
+			flags |= ZEBRA_FLAG_APPEND_ROUTE;
+		else
+			flags |= ZEBRA_FLAG_OUTOFSYNC;
+	}
 	if (h->nlmsg_flags & NLM_F_REPLACE)
 		replace = true;
 
@@ -988,7 +1001,16 @@ static int netlink_route_read_unicast_ctx(struct nlmsghdr *h, ns_id_t ns_id,
 	 *    values will end up with a admin distance of 0, which
 	 *    will cause them to win for the purposes of zebra.
 	 */
-	if (proto == ZEBRA_ROUTE_KERNEL) {
+	/*
+	 * The data plane routes carry the distance in every route and their
+	 * protocol tells their type.
+	 */
+	if (zebra_sb_enabled()) {
+		distance = (metric >> 24) & 0xFF;
+		metric = (metric & 0x00FFFFFF);
+		if (!selfroute)
+			proto = proto2zebra(rtm->rtm_protocol, rtm->rtm_family, false);
+	} else if (proto == ZEBRA_ROUTE_KERNEL) {
 		distance = (metric >> 24) & 0xFF;
 		metric = (metric & 0x00FFFFFF);
 	}
@@ -2496,8 +2518,10 @@ ssize_t netlink_route_multipath_msg_encode(int cmd, struct zebra_dplane_ctx *ctx
 	 * a route delete, then all we need to fill in is the
 	 * prefix information to tell the kernel to schwack
 	 * it.
+	 *
+	 * Vendor data planes get as much information as possible.
 	 */
-	if (cmd == RTM_DELROUTE) {
+	if (cmd == RTM_DELROUTE && !zebra_sb_enabled()) {
 		if (!_netlink_set_tag(&req->n, datalen, tag))
 			return 0;
 		return NLMSG_ALIGN(req->n.nlmsg_len);
@@ -3848,6 +3872,14 @@ int netlink_nexthop_read(struct zebra_ns *zns)
 {
 	int ret;
 	struct zebra_dplane_info dp_info;
+
+	/* Southbound does not use next hop objects. */
+	if (zebra_sb_enabled()) {
+		supports_nh = false;
+		zebra_router_set_supports_nhgs(supports_nh);
+		zebra_dplane_startup_stage(zns->ns_id, ZEBRA_DPLANE_NEXTHOPS_READ);
+		return 0;
+	}
 
 	zebra_dplane_info_from_zns(&dp_info, zns, true /*is_cmd*/);
 
