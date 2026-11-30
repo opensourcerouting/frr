@@ -940,6 +940,9 @@ fi
 
 AM_CONDITIONAL([NETLINK_DEBUG], [test "$enable_netlink_debug" != "no"])
 
+AC_ARG_ENABLE([zebra_southbound],
+  AS_HELP_STRING([--disable-zebra-southbound], [do not build vendor zebra southbound support]))
+
 if test "$enable_datacenter" = "yes" ; then
   AC_DEFINE([HAVE_DATACENTER], [1], [Compile extensions for a DataCenter])
   DFLT_NAME="datacenter"
@@ -1402,6 +1405,33 @@ case "$host_os" in
     ;;
 esac
 AM_CONDITIONAL([LINUX], [${is_linux}])
+
+dnl ------------------------------------
+dnl zebra southbound replaces the netlink sockets (Linux only)
+dnl
+dnl Built by default when supported, explicitly asking for it
+dnl (--enable-zebra-southbound) fails when it is not.
+dnl ------------------------------------
+if test "$enable_zebra_southbound" != "no"; then
+  AC_MSG_CHECKING([for zebra southbound support])
+  if test "$enable_zebra" = "no"; then
+    AC_MSG_RESULT([no (zebra disabled)])
+    if test "$enable_zebra_southbound" = "yes"; then
+      AC_MSG_ERROR([--enable-zebra-southbound requires zebra])
+    fi
+    enable_zebra_southbound="no"
+  elif ${is_linux}; then
+    AC_MSG_RESULT([yes])
+    enable_zebra_southbound="yes"
+  else
+    AC_MSG_RESULT([no])
+    if test "$enable_zebra_southbound" = "yes"; then
+      AC_MSG_ERROR([--enable-zebra-southbound is only supported on Linux])
+    fi
+    enable_zebra_southbound="no"
+  fi
+fi
+AM_CONDITIONAL([ZEBRA_SOUTHBOUND], [test "$enable_zebra_southbound" = "yes"])
 
 AC_SYS_LARGEFILE
 

@@ -302,6 +302,14 @@ options from the list below.
 
    Build a small fpm listener for testing.
 
+.. option:: --disable-zebra-southbound
+
+   Do not build the ``zebra_southbound`` module for zebra, which replaces the
+   netlink sockets with a connection to a vendor data plane (see
+   :ref:`zebra-southbound`). The module is built by default on Linux when
+   zebra is enabled. Explicitly enabling it (``--enable-zebra-southbound``)
+   fails on other systems or when zebra is disabled.
+
 .. option:: --with-service-timeout=X
 
    Set timeout value for FRR service. The time of restarting or reloading FRR
