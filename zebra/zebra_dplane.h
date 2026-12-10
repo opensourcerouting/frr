@@ -249,6 +249,7 @@ enum dplane_op_e {
 	 * notifications, the reads only complete when it is done.
 	 */
 	DPLANE_OP_INTF_READ,
+	DPLANE_OP_TUNNEL_READ,
 };
 
 /* Operational status of Bridge Ports */
@@ -1012,6 +1013,12 @@ bool dplane_ctx_get_macfdb_read_is_vxlan(const struct zebra_dplane_ctx *ctx);
 ifindex_t dplane_ctx_get_neigh_read_ifindex(const struct zebra_dplane_ctx *ctx);
 const struct ipaddr *dplane_ctx_get_neigh_read_ip(const struct zebra_dplane_ctx *ctx);
 
+/*
+ * Accessors for tunnels read context.
+ */
+uint32_t dplane_ctx_get_tunnel_read_count(const struct zebra_dplane_ctx *ctx);
+const ifindex_t *dplane_ctx_get_tunnel_read_ifindexes(const struct zebra_dplane_ctx *ctx);
+
 /* Interface netconf info */
 enum dplane_netconf_status_e
 dplane_ctx_get_netconf_mpls(const struct zebra_dplane_ctx *ctx);
@@ -1296,6 +1303,9 @@ enum zebra_dplane_result dplane_neigh_read_specific_ip(struct zebra_ns *zns,
  * when they complete.
  */
 enum zebra_dplane_result dplane_intf_read(struct zebra_ns *zns);
+/* Read the tunnels (VXLAN VNI filter) of the given interfaces. */
+enum zebra_dplane_result dplane_tunnel_read(struct zebra_ns *zns, const ifindex_t *ifindexes,
+					    uint32_t count);
 
 /*
  * Enqueue a traffic control qdisc read request for the dataplane.
