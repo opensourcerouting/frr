@@ -201,6 +201,7 @@ enum dplane_op_e {
 	/* Incoming interface config events */
 	DPLANE_OP_INTF_NETCONFIG,
 	DPLANE_OP_INTF_SPEED_GET,
+	DPLANE_OP_MROUTE_STATS_GET,
 
 	/* Interface update */
 	DPLANE_OP_INTF_INSTALL,
@@ -1019,6 +1020,16 @@ bool dplane_ctx_get_macfdb_read_is_vxlan(const struct zebra_dplane_ctx *ctx);
 ifindex_t dplane_ctx_get_neigh_read_ifindex(const struct zebra_dplane_ctx *ctx);
 const struct ipaddr *dplane_ctx_get_neigh_read_ip(const struct zebra_dplane_ctx *ctx);
 
+/*
+ * Accessors for the multicast route statistics query context. The client
+ * lookup is for the main pthread: `NULL` when the client went away.
+ */
+struct zserv *dplane_ctx_get_mroute_stats_client(const struct zebra_dplane_ctx *ctx);
+uint32_t dplane_ctx_get_mroute_stats_table(const struct zebra_dplane_ctx *ctx);
+const struct mcast_route_data *dplane_ctx_get_mroute_stats(const struct zebra_dplane_ctx *ctx);
+void dplane_ctx_set_mroute_stats_lastused(struct zebra_dplane_ctx *ctx,
+					  unsigned long long lastused);
+
 /* Accessor for the interface master set context. */
 ifindex_t dplane_ctx_get_intf_master_ifindex(const struct zebra_dplane_ctx *ctx);
 
@@ -1132,6 +1143,13 @@ enum zebra_dplane_result dplane_intf_addr_unset(const struct interface *ifp,
 enum zebra_dplane_result dplane_intf_add(const struct interface *ifp);
 enum zebra_dplane_result dplane_intf_update(const struct interface *ifp);
 enum zebra_dplane_result dplane_intf_speed_get(const struct interface *ifp);
+
+/*
+ * Enqueue a multicast route statistics query: the answer is sent to the
+ * client when the query completes.
+ */
+enum zebra_dplane_result dplane_mroute_stats_get(struct zserv *client, struct zebra_vrf *zvrf,
+						 const struct mcast_route_data *mroute);
 
 /*
  * Enqueue tc link changes for the dataplane.

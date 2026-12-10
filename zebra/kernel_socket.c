@@ -1947,8 +1947,9 @@ void kernel_update_multi(struct dplane_ctx_list_head *ctx_list)
 			res = kernel_intf_netconf_update(ctx);
 			break;
 
-		/* Not supported here: nothing to do. */
+		/* Not supported here: nothing to do (no statistics). */
 		case DPLANE_OP_INTF_MASTER_SET:
+		case DPLANE_OP_MROUTE_STATS_GET:
 			res = ZEBRA_DPLANE_REQUEST_SUCCESS;
 			break;
 

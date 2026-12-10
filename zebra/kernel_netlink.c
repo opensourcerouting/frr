@@ -1122,26 +1122,6 @@ static int netlink_talk_info(netlink_parse_filter_t filter, struct nlmsghdr *n,
  * Synchronous version of netlink_talk_info. Converts args to suit the
  * common version, which is suitable for both sync and async use.
  */
-int netlink_talk(netlink_parse_filter_t filter, struct nlmsghdr *n, struct nlsock *nl,
-		 struct zebra_ns *zns, bool startup, void *arg, int *nl_err)
-{
-	struct zebra_dplane_info dp_info;
-
-	/* Increment sequence number before capturing snapshot of ns socket
-	 * info.
-	 */
-	nl->seq++;
-
-	/* Capture info in intermediate info struct */
-	zebra_dplane_info_from_zns(&dp_info, zns, (nl == &(zns->netlink_cmd)));
-
-	return netlink_talk_info(filter, n, &dp_info, startup, arg, nl_err);
-}
-
-/*
- * Synchronous version of netlink_talk_info. Converts args to suit the
- * common version, which is suitable for both sync and async use.
- */
 int ge_netlink_talk(netlink_parse_filter_t filter, struct nlmsghdr *n, struct zebra_ns *zns,
 		    bool startup, void *arg, int *nl_err)
 {
@@ -1567,6 +1547,7 @@ static enum netlink_msg_status nl_put_msg(struct nl_batch *bth,
 	case DPLANE_OP_ROUTE_READ:
 	case DPLANE_OP_VLAN_READ:
 	case DPLANE_OP_RULE_READ:
+	case DPLANE_OP_MROUTE_STATS_GET:
 	case DPLANE_OP_TC_QDISC_READ:
 	case DPLANE_OP_TC_QDISC_NOTIFY:
 	case DPLANE_OP_TUNNEL_NOTIFY:
@@ -1782,7 +1763,7 @@ static void netlink_enable_ext_ack(int sock, const char *desc)
  * Initialize all netlink sockets and subsystem for a given network namespace.
  *
  * Creates four netlink sockets:
- *   netlink_cmd        - Outbound synchronous commands (main pthread)
+ *   netlink_cmd        - Data plane reads and queries (dplane pthread)
  *   netlink_dplane_out - Outbound dataplane programming (dplane pthread)
  *   netlink_dplane_in  - Inbound link/addr/neigh/netconf/tc/nexthop/rule/tunnel/route
  *                        events (dplane pthread)
