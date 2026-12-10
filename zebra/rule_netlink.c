@@ -372,7 +372,7 @@ int netlink_rule_change(struct nlmsghdr *h, ns_id_t ns_id, int startup, void *ar
 /*
  * Request rules from the kernel
  */
-static int netlink_request_rules(struct zebra_ns *zns, int family, int type)
+static int netlink_request_rules(struct nlsock *nl, int family, int type)
 {
 	struct {
 		struct nlmsghdr n;
@@ -386,34 +386,36 @@ static int netlink_request_rules(struct zebra_ns *zns, int family, int type)
 	req.n.nlmsg_len = NLMSG_LENGTH(sizeof(struct fib_rule_hdr));
 	req.frh.family = family;
 
-	return netlink_request(&zns->netlink_cmd, &req);
+	return netlink_request(nl, &req);
 }
 
 /*
- * Get to know existing PBR rules in the kernel - typically called at startup.
+ * Get to know existing PBR rules in the kernel (`DPLANE_OP_RULE_READ`),
+ * runs in the dplane pthread.
  */
-int netlink_rules_read(struct zebra_ns *zns)
+void kernel_read_rules(struct zebra_dplane_ctx *ctx)
 {
+	const struct zebra_dplane_info *dp_info = dplane_ctx_get_ns(ctx);
+	struct nlsock *nl;
 	int ret;
-	struct zebra_dplane_info dp_info;
 
-	zebra_dplane_info_from_zns(&dp_info, zns, true);
+	nl = kernel_netlink_nlsock_lookup(dplane_ctx_get_ns_sock(ctx));
+	if (!nl) {
+		dplane_ctx_set_status(ctx, ZEBRA_DPLANE_REQUEST_FAILURE);
+		return;
+	}
 
-	ret = netlink_request_rules(zns, AF_INET, RTM_GETRULE);
+	ret = netlink_request_rules(nl, AF_INET, RTM_GETRULE);
+	if (ret >= 0)
+		ret = netlink_parse_info(netlink_rule_change, nl, dp_info, 0, true, NULL, NULL);
+
+	if (ret >= 0)
+		ret = netlink_request_rules(nl, AF_INET6, RTM_GETRULE);
+	if (ret >= 0)
+		ret = netlink_parse_info(netlink_rule_change, nl, dp_info, 0, true, NULL, NULL);
+
 	if (ret < 0)
-		return ret;
-
-	ret = netlink_parse_info(netlink_rule_change, &zns->netlink_cmd, &dp_info, 0, true, NULL, NULL);
-	if (ret < 0)
-		return ret;
-
-	ret = netlink_request_rules(zns, AF_INET6, RTM_GETRULE);
-	if (ret < 0)
-		return ret;
-
-	ret = netlink_parse_info(netlink_rule_change, &zns->netlink_cmd, &dp_info, 0, true, NULL, NULL);
-
-	return ret;
+		dplane_ctx_set_status(ctx, ZEBRA_DPLANE_REQUEST_FAILURE);
 }
 
 #endif /* HAVE_NETLINK */

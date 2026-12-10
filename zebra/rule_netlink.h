@@ -22,7 +22,6 @@ extern int netlink_rule_change(struct nlmsghdr *h, ns_id_t ns_id, int startup, v
 /*
  * Get to know existing PBR rules in the kernel - typically called at startup.
  */
-extern int netlink_rules_read(struct zebra_ns *zns);
 
 extern enum netlink_msg_status
 netlink_put_rule_update_msg(struct nl_batch *bth, struct zebra_dplane_ctx *ctx);

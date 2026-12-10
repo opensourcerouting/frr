@@ -107,6 +107,10 @@ void kernel_read_vlans(struct zebra_dplane_ctx *ctx)
 {
 }
 
+void kernel_read_rules(struct zebra_dplane_ctx *ctx)
+{
+}
+
 void kernel_read_pbr_rules(struct zebra_ns *zns)
 {
 }
