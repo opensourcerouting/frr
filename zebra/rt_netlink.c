@@ -1417,7 +1417,7 @@ int netlink_route_change(struct nlmsghdr *h, ns_id_t ns_id, int startup, void *a
 }
 
 /* Request for specific route information from the kernel */
-static int netlink_request_route(struct zebra_ns *zns, int family, int type)
+static int netlink_request_route(struct nlsock *nl, int family, int type)
 {
 	struct {
 		struct nlmsghdr n;
@@ -1431,37 +1431,37 @@ static int netlink_request_route(struct zebra_ns *zns, int family, int type)
 	req.n.nlmsg_len = NLMSG_LENGTH(sizeof(struct rtmsg));
 	req.rtm.rtm_family = family;
 
-	return netlink_request(&zns->netlink_cmd, &req);
+	return netlink_request(nl, &req);
 }
 
-/* Routing table read function using netlink interface.  Only called
-   bootstrap time. */
-int netlink_route_read(struct zebra_ns *zns)
+/* Routes read (`DPLANE_OP_ROUTE_READ`), runs in the dplane pthread. */
+void kernel_read_routes(struct zebra_dplane_ctx *ctx)
 {
+	const struct zebra_dplane_info *dp_info = dplane_ctx_get_ns(ctx);
+	struct nlsock *nl;
 	int ret;
-	struct zebra_dplane_info dp_info;
 
-	zebra_dplane_info_from_zns(&dp_info, zns, true /*is_cmd*/);
+	nl = kernel_netlink_nlsock_lookup(dplane_ctx_get_ns_sock(ctx));
+	if (!nl) {
+		dplane_ctx_set_status(ctx, ZEBRA_DPLANE_REQUEST_FAILURE);
+		return;
+	}
 
 	/* Get IPv4 routing table. */
-	ret = netlink_request_route(zns, AF_INET, RTM_GETROUTE);
-	if (ret < 0)
-		return ret;
-	ret = netlink_parse_info(netlink_route_change_read_unicast, &zns->netlink_cmd, &dp_info, 0,
-				 true, NULL, NULL);
-	if (ret < 0)
-		return ret;
+	ret = netlink_request_route(nl, AF_INET, RTM_GETROUTE);
+	if (ret >= 0)
+		ret = netlink_parse_info(netlink_route_change_read_unicast, nl, dp_info, 0, true,
+					 NULL, NULL);
 
 	/* Get IPv6 routing table. */
-	ret = netlink_request_route(zns, AF_INET6, RTM_GETROUTE);
-	if (ret < 0)
-		return ret;
-	ret = netlink_parse_info(netlink_route_change_read_unicast, &zns->netlink_cmd, &dp_info, 0,
-				 true, NULL, NULL);
-	if (ret < 0)
-		return ret;
+	if (ret >= 0)
+		ret = netlink_request_route(nl, AF_INET6, RTM_GETROUTE);
+	if (ret >= 0)
+		ret = netlink_parse_info(netlink_route_change_read_unicast, nl, dp_info, 0, true,
+					 NULL, NULL);
 
-	return 0;
+	if (ret < 0)
+		dplane_ctx_set_status(ctx, ZEBRA_DPLANE_REQUEST_FAILURE);
 }
 
 /*
