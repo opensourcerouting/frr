@@ -93,6 +93,11 @@ void kernel_read_intf_addrs(struct zebra_dplane_ctx *ctx)
 {
 }
 
+/* The next hops are read with `nexthop_read()`. */
+void kernel_read_nexthops(struct zebra_dplane_ctx *ctx)
+{
+}
+
 void kernel_read_pbr_rules(struct zebra_ns *zns)
 {
 }
