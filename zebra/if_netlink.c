@@ -858,34 +858,32 @@ netlink_put_gre_set_msg(struct nl_batch *bth, struct zebra_dplane_ctx *ctx)
 	return ret;
 }
 
-/* Interface lookup by netlink socket. */
-int interface_lookup_netlink(struct zebra_ns *zns)
+/* Interfaces read (`DPLANE_OP_INTF_READ`), runs in the dplane pthread. */
+void kernel_read_intf(struct zebra_dplane_ctx *ctx)
 {
+	const struct zebra_dplane_info *dp_info = dplane_ctx_get_ns(ctx);
+	struct nlsock *nl;
 	int ret;
-	struct zebra_dplane_info dp_info;
-	struct nlsock *netlink_cmd = &zns->netlink_dplane_out;
 
-	/* Capture key info from ns struct */
-	zebra_dplane_info_from_zns(&dp_info, zns, true /*is_cmd*/);
+	nl = kernel_netlink_nlsock_lookup(dplane_ctx_get_ns_sock(ctx));
+	if (!nl) {
+		dplane_ctx_set_status(ctx, ZEBRA_DPLANE_REQUEST_FAILURE);
+		return;
+	}
 
 	/* Get interface information. */
-	ret = netlink_request_intf_addr(netlink_cmd, AF_PACKET, RTM_GETLINK, 0);
-	if (ret < 0)
-		return ret;
-	ret = netlink_parse_info(netlink_link_change, netlink_cmd, &dp_info, 0, true, NULL, NULL);
-	if (ret < 0)
-		return ret;
+	ret = netlink_request_intf_addr(nl, AF_PACKET, RTM_GETLINK, 0);
+	if (ret >= 0)
+		ret = netlink_parse_info(netlink_link_change, nl, dp_info, 0, true, NULL, NULL);
 
 	/* Get interface information - for bridge interfaces. */
-	ret = netlink_request_intf_addr(netlink_cmd, AF_BRIDGE, RTM_GETLINK,
-					RTEXT_FILTER_BRVLAN);
-	if (ret < 0)
-		return ret;
-	ret = netlink_parse_info(netlink_link_change, netlink_cmd, &dp_info, 0, true, NULL, NULL);
-	if (ret < 0)
-		return ret;
+	if (ret >= 0)
+		ret = netlink_request_intf_addr(nl, AF_BRIDGE, RTM_GETLINK, RTEXT_FILTER_BRVLAN);
+	if (ret >= 0)
+		ret = netlink_parse_info(netlink_link_change, nl, dp_info, 0, true, NULL, NULL);
 
-	return ret;
+	if (ret < 0)
+		dplane_ctx_set_status(ctx, ZEBRA_DPLANE_REQUEST_FAILURE);
 }
 
 void interface_list_tunneldump(struct zebra_ns *zns)
@@ -1660,12 +1658,10 @@ ssize_t netlink_intf_msg_encode(uint16_t cmd,
 	return NLMSG_ALIGN(req->n.nlmsg_len);
 }
 
-/* Interface information read by netlink. */
+/* Interface information read by netlink (see `kernel_read_intf`). */
 void interface_list(struct zebra_ns *zns)
 {
-	interface_lookup_netlink(zns);
-
-	zebra_dplane_startup_stage(zns->ns_id, ZEBRA_DPLANE_INTERFACES_READ);
+	dplane_intf_read(zns);
 }
 
 void interface_list_second(struct zebra_ns *zns)

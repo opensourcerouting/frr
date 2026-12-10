@@ -80,6 +80,11 @@ void kernel_read_neigh(struct zebra_dplane_ctx *ctx)
 {
 }
 
+/* The interfaces are read with `interface_list()`. */
+void kernel_read_intf(struct zebra_dplane_ctx *ctx)
+{
+}
+
 void kernel_read_pbr_rules(struct zebra_ns *zns)
 {
 }

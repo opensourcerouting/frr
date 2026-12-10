@@ -1133,6 +1133,7 @@ static int fpm_nl_enqueue(struct fpm_nl_ctx *fnc, struct zebra_dplane_ctx *ctx)
 	case DPLANE_OP_VLAN_INSTALL:
 	case DPLANE_OP_FDB_READ:
 	case DPLANE_OP_NEIGH_READ:
+	case DPLANE_OP_INTF_READ:
 	case DPLANE_OP_TC_QDISC_READ:
 	case DPLANE_OP_TC_QDISC_NOTIFY:
 	case DPLANE_OP_TUNNEL_NOTIFY:
@@ -1818,6 +1819,13 @@ static int fpm_nl_process(struct zebra_dplane_provider *prov)
 			if ((op == DPLANE_OP_ROUTE_DELETE || op == DPLANE_OP_ROUTE_INSTALL ||
 			     op == DPLANE_OP_ROUTE_UPDATE) &&
 			    dplane_ctx_get_safi(ctx) == SAFI_MULTICAST)
+				goto skip;
+
+			/*
+			 * Nothing to send for the reads: don't delay them
+			 * behind the queue (zebra waits for them).
+			 */
+			if (dplane_ctx_is_read(ctx))
 				goto skip;
 
 			frr_with_mutex (&fnc->ctxqueue_mutex) {

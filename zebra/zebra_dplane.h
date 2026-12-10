@@ -243,6 +243,12 @@ enum dplane_op_e {
 	/* Multicast route */
 	DPLANE_OP_MROUTE_INSTALL,
 	DPLANE_OP_MROUTE_DELETE,
+
+	/*
+	 * Data plane state reads (startup): the state is sent to zebra as
+	 * notifications, the reads only complete when it is done.
+	 */
+	DPLANE_OP_INTF_READ,
 };
 
 /* Operational status of Bridge Ports */
@@ -553,6 +559,8 @@ const struct prefix *dplane_ctx_get_src(const struct zebra_dplane_ctx *ctx);
 void dplane_ctx_set_src(struct zebra_dplane_ctx *ctx, const struct prefix *src);
 
 bool dplane_ctx_is_update(const struct zebra_dplane_ctx *ctx);
+/* Data plane reads and queries: they change nothing. */
+bool dplane_ctx_is_read(const struct zebra_dplane_ctx *ctx);
 uint32_t dplane_ctx_get_seq(const struct zebra_dplane_ctx *ctx);
 uint32_t dplane_ctx_get_old_seq(const struct zebra_dplane_ctx *ctx);
 void dplane_ctx_set_vrf(struct zebra_dplane_ctx *ctx, vrf_id_t vrf);
@@ -1282,6 +1290,12 @@ enum zebra_dplane_result dplane_neigh_read_for_vlan(struct zebra_ns *zns,
 enum zebra_dplane_result dplane_neigh_read_specific_ip(struct zebra_ns *zns,
 						       const struct ipaddr *ip,
 						       const struct interface *vlan_ifp);
+
+/*
+ * Enqueue data plane state reads (startup): zebra continues its startup
+ * when they complete.
+ */
+enum zebra_dplane_result dplane_intf_read(struct zebra_ns *zns);
 
 /*
  * Enqueue a traffic control qdisc read request for the dataplane.

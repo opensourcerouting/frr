@@ -293,7 +293,9 @@ int zebra_ns_disabled(struct ns *ns)
 
 void zebra_ns_startup_continue(struct zebra_dplane_ctx *ctx)
 {
-	struct zebra_ns *zns = zebra_ns_lookup(dplane_ctx_get_ns_id(ctx));
+	ns_id_t ns_id = dplane_ctx_get_ns_id(ctx);
+	/* Not `zebra_ns_lookup()`: a namespace removed meanwhile is not the default one. */
+	struct zebra_ns *zns = ns_id == NS_DEFAULT ? dzns : ns_info_lookup(ns_id);
 	enum zebra_dplane_startup_notifications spot;
 
 	if (!zns) {
@@ -302,7 +304,11 @@ void zebra_ns_startup_continue(struct zebra_dplane_ctx *ctx)
 		return;
 	}
 
-	spot = dplane_ctx_get_startup_spot(ctx);
+	/* The data plane state reads complete a stage. */
+	if (dplane_ctx_get_op(ctx) == DPLANE_OP_INTF_READ)
+		spot = ZEBRA_DPLANE_INTERFACES_READ;
+	else
+		spot = dplane_ctx_get_startup_spot(ctx);
 
 	switch (spot) {
 	case ZEBRA_DPLANE_INTERFACES_READ:

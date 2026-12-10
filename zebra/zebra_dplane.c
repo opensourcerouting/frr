@@ -1080,6 +1080,7 @@ static void dplane_ctx_free_internal(struct zebra_dplane_ctx *ctx)
 			XFREE(MTYPE_VLAN_CHANGE_ARR,
 			      ctx->u.vlan_info.vlan_array);
 		break;
+	case DPLANE_OP_INTF_READ:
 	case DPLANE_OP_FDB_READ:
 	case DPLANE_OP_NEIGH_READ:
 	case DPLANE_OP_TC_QDISC_READ:
@@ -1415,6 +1416,8 @@ const char *dplane_op2str(enum dplane_op_e op)
 	case DPLANE_OP_VLAN_INSTALL:
 		return "NEW_VLAN";
 
+	case DPLANE_OP_INTF_READ:
+		return "INTF_READ";
 	case DPLANE_OP_FDB_READ:
 		return "FDB_READ";
 	case DPLANE_OP_NEIGH_READ:
@@ -1487,6 +1490,18 @@ bool dplane_ctx_is_update(const struct zebra_dplane_ctx *ctx)
 	DPLANE_CTX_VALID(ctx);
 
 	return ctx->zd_is_update;
+}
+
+bool dplane_ctx_is_read(const struct zebra_dplane_ctx *ctx)
+{
+	enum dplane_op_e op;
+
+	DPLANE_CTX_VALID(ctx);
+
+	op = ctx->zd_op;
+	return op == DPLANE_OP_INTF_READ || op == DPLANE_OP_FDB_READ ||
+	       op == DPLANE_OP_NEIGH_READ || op == DPLANE_OP_TC_QDISC_READ ||
+	       op == DPLANE_OP_INTF_SPEED_GET;
 }
 
 uint32_t dplane_ctx_get_seq(const struct zebra_dplane_ctx *ctx)
@@ -7268,6 +7283,29 @@ enum zebra_dplane_result dplane_neigh_read_specific_ip(struct zebra_ns *zns,
 	return dplane_neigh_read_enqueue(zns, vlan_ifp->ifindex, ip);
 }
 
+/* Enqueue a data plane state read without parameters. */
+static enum zebra_dplane_result dplane_read_enqueue(struct zebra_ns *zns, enum dplane_op_e op)
+{
+	struct zebra_dplane_ctx *ctx;
+
+	ctx = dplane_ctx_alloc();
+	ctx->zd_op = op;
+	ctx->zd_status = ZEBRA_DPLANE_REQUEST_SUCCESS;
+	dplane_ctx_ns_init(ctx, zns, false);
+
+	if (dplane_update_enqueue(ctx) != AOK) {
+		dplane_ctx_free(&ctx);
+		return ZEBRA_DPLANE_REQUEST_FAILURE;
+	}
+
+	return ZEBRA_DPLANE_REQUEST_QUEUED;
+}
+
+enum zebra_dplane_result dplane_intf_read(struct zebra_ns *zns)
+{
+	return dplane_read_enqueue(zns, DPLANE_OP_INTF_READ);
+}
+
 enum zebra_dplane_result dplane_tc_qdisc_read(struct zebra_ns *zns)
 {
 	enum zebra_dplane_result result = ZEBRA_DPLANE_REQUEST_FAILURE;
@@ -8131,6 +8169,7 @@ static void kernel_dplane_log_detail(struct zebra_dplane_ctx *ctx)
 		zlog_debug("Dplane %s, ns %u, ifindex %u", dplane_op2str(dplane_ctx_get_op(ctx)),
 			   dplane_ctx_get_ns(ctx)->ns_id, dplane_ctx_get_neigh_read_ifindex(ctx));
 		break;
+	case DPLANE_OP_INTF_READ:
 	case DPLANE_OP_TC_QDISC_READ:
 		zlog_debug("Dplane %s, ns %u", dplane_op2str(dplane_ctx_get_op(ctx)),
 			   dplane_ctx_get_ns(ctx)->ns_id);
@@ -8365,6 +8404,7 @@ static void kernel_dplane_handle_result(struct zebra_dplane_ctx *ctx)
 						  1, memory_order_relaxed);
 		break;
 
+	case DPLANE_OP_INTF_READ:
 	case DPLANE_OP_FDB_READ:
 	case DPLANE_OP_NEIGH_READ:
 	case DPLANE_OP_TC_QDISC_READ:
@@ -8423,6 +8463,25 @@ static void kernel_dplane_process_if_speed(struct zebra_dplane_provider *prov,
 {
 	kernel_read_intf_speed(ctx);
 	dplane_provider_enqueue_out_ctx(prov, ctx);
+}
+
+/*
+ * Data plane state reads, runs in the dplane pthread.
+ *
+ * Returns `false` when the context is not a read.
+ */
+static bool kernel_dplane_process_read(struct zebra_dplane_provider *prov,
+				       struct zebra_dplane_ctx *ctx)
+{
+	enum dplane_op_e op = dplane_ctx_get_op(ctx);
+
+	if (op == DPLANE_OP_INTF_READ)
+		kernel_read_intf(ctx);
+	else
+		return false;
+
+	dplane_provider_enqueue_out_ctx(prov, ctx);
+	return true;
 }
 
 /*
@@ -8493,7 +8552,7 @@ static int kernel_dplane_process_func(struct zebra_dplane_provider *prov)
 			kernel_dplane_process_tc_qdisc_read(prov, ctx);
 		else if (dplane_ctx_get_op(ctx) == DPLANE_OP_INTF_SPEED_GET)
 			kernel_dplane_process_if_speed(prov, ctx);
-		else
+		else if (!kernel_dplane_process_read(prov, ctx))
 			dplane_ctx_list_add_tail(&work_list, ctx);
 	}
 
