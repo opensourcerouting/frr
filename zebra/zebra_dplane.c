@@ -1095,6 +1095,7 @@ static void dplane_ctx_free_internal(struct zebra_dplane_ctx *ctx)
 		XFREE(MTYPE_DP_IFINDEX_ARR, ctx->u.tunnel_read.ifindexes);
 		break;
 	case DPLANE_OP_INTF_READ:
+	case DPLANE_OP_INTF_ADDR_READ:
 	case DPLANE_OP_FDB_READ:
 	case DPLANE_OP_NEIGH_READ:
 	case DPLANE_OP_TC_QDISC_READ:
@@ -1434,6 +1435,8 @@ const char *dplane_op2str(enum dplane_op_e op)
 		return "INTF_READ";
 	case DPLANE_OP_TUNNEL_READ:
 		return "TUNNEL_READ";
+	case DPLANE_OP_INTF_ADDR_READ:
+		return "INTF_ADDR_READ";
 	case DPLANE_OP_FDB_READ:
 		return "FDB_READ";
 	case DPLANE_OP_NEIGH_READ:
@@ -1517,7 +1520,8 @@ bool dplane_ctx_is_read(const struct zebra_dplane_ctx *ctx)
 	op = ctx->zd_op;
 	return op == DPLANE_OP_INTF_READ || op == DPLANE_OP_FDB_READ ||
 	       op == DPLANE_OP_NEIGH_READ || op == DPLANE_OP_TC_QDISC_READ ||
-	       op == DPLANE_OP_INTF_SPEED_GET || op == DPLANE_OP_TUNNEL_READ;
+	       op == DPLANE_OP_INTF_SPEED_GET || op == DPLANE_OP_TUNNEL_READ ||
+	       op == DPLANE_OP_INTF_ADDR_READ;
 }
 
 uint32_t dplane_ctx_get_seq(const struct zebra_dplane_ctx *ctx)
@@ -7336,6 +7340,11 @@ enum zebra_dplane_result dplane_intf_read(struct zebra_ns *zns)
 	return dplane_read_enqueue(zns, DPLANE_OP_INTF_READ);
 }
 
+enum zebra_dplane_result dplane_intf_addr_read(struct zebra_ns *zns)
+{
+	return dplane_read_enqueue(zns, DPLANE_OP_INTF_ADDR_READ);
+}
+
 enum zebra_dplane_result dplane_tunnel_read(struct zebra_ns *zns, const ifindex_t *ifindexes,
 					    uint32_t count)
 {
@@ -8226,6 +8235,7 @@ static void kernel_dplane_log_detail(struct zebra_dplane_ctx *ctx)
 		break;
 	case DPLANE_OP_INTF_READ:
 	case DPLANE_OP_TUNNEL_READ:
+	case DPLANE_OP_INTF_ADDR_READ:
 	case DPLANE_OP_TC_QDISC_READ:
 		zlog_debug("Dplane %s, ns %u", dplane_op2str(dplane_ctx_get_op(ctx)),
 			   dplane_ctx_get_ns(ctx)->ns_id);
@@ -8462,6 +8472,7 @@ static void kernel_dplane_handle_result(struct zebra_dplane_ctx *ctx)
 
 	case DPLANE_OP_INTF_READ:
 	case DPLANE_OP_TUNNEL_READ:
+	case DPLANE_OP_INTF_ADDR_READ:
 	case DPLANE_OP_FDB_READ:
 	case DPLANE_OP_NEIGH_READ:
 	case DPLANE_OP_TC_QDISC_READ:
@@ -8536,6 +8547,8 @@ static bool kernel_dplane_process_read(struct zebra_dplane_provider *prov,
 		kernel_read_intf(ctx);
 	else if (op == DPLANE_OP_TUNNEL_READ)
 		kernel_read_tunnels(ctx);
+	else if (op == DPLANE_OP_INTF_ADDR_READ)
+		kernel_read_intf_addrs(ctx);
 	else
 		return false;
 

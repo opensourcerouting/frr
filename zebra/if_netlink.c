@@ -923,40 +923,34 @@ void interface_list_tunneldump(struct zebra_ns *zns)
 }
 
 
-/**
- * interface_addr_lookup_netlink() - Look up interface addresses
- *
- * @zns:	Zebra netlink socket
- * Return:	Result status
- */
-static int interface_addr_lookup_netlink(struct zebra_ns *zns)
+/* Interface addresses read (`DPLANE_OP_INTF_ADDR_READ`), runs in the dplane pthread. */
+void kernel_read_intf_addrs(struct zebra_dplane_ctx *ctx)
 {
+	const struct zebra_dplane_info *dp_info = dplane_ctx_get_ns(ctx);
+	struct nlsock *nl;
 	int ret;
-	struct zebra_dplane_info dp_info;
-	struct nlsock *netlink_cmd = &zns->netlink_cmd;
 
-	/* Capture key info from ns struct */
-	zebra_dplane_info_from_zns(&dp_info, zns, true /*is_cmd*/);
+	nl = kernel_netlink_nlsock_lookup(dplane_ctx_get_ns_sock(ctx));
+	if (!nl) {
+		dplane_ctx_set_status(ctx, ZEBRA_DPLANE_REQUEST_FAILURE);
+		return;
+	}
 
 	/* Get IPv4 address of the interfaces. */
-	ret = netlink_request_intf_addr(netlink_cmd, AF_INET, RTM_GETADDR, 0);
-	if (ret < 0)
-		return ret;
-	ret = netlink_parse_info(netlink_interface_addr_dplane, netlink_cmd, &dp_info, 0, true,
-				 NULL, NULL);
-	if (ret < 0)
-		return ret;
+	ret = netlink_request_intf_addr(nl, AF_INET, RTM_GETADDR, 0);
+	if (ret >= 0)
+		ret = netlink_parse_info(netlink_interface_addr_dplane, nl, dp_info, 0, true, NULL,
+					 NULL);
 
 	/* Get IPv6 address of the interfaces. */
-	ret = netlink_request_intf_addr(netlink_cmd, AF_INET6, RTM_GETADDR, 0);
-	if (ret < 0)
-		return ret;
-	ret = netlink_parse_info(netlink_interface_addr_dplane, netlink_cmd, &dp_info, 0, true,
-				 NULL, NULL);
-	if (ret < 0)
-		return ret;
+	if (ret >= 0)
+		ret = netlink_request_intf_addr(nl, AF_INET6, RTM_GETADDR, 0);
+	if (ret >= 0)
+		ret = netlink_parse_info(netlink_interface_addr_dplane, nl, dp_info, 0, true, NULL,
+					 NULL);
 
-	return 0;
+	if (ret < 0)
+		dplane_ctx_set_status(ctx, ZEBRA_DPLANE_REQUEST_FAILURE);
 }
 
 int kernel_interface_set_master(struct interface *master,
@@ -1679,13 +1673,12 @@ void interface_list(struct zebra_ns *zns)
 	dplane_intf_read(zns);
 }
 
+/* Interface addresses read by netlink (see `kernel_read_intf_addrs`). */
 void interface_list_second(struct zebra_ns *zns)
 {
 	zebra_if_update_all_links(zns);
 
-	interface_addr_lookup_netlink(zns);
-
-	zebra_dplane_startup_stage(zns->ns_id, ZEBRA_DPLANE_ADDRESSES_READ);
+	dplane_intf_addr_read(zns);
 }
 
 /**
