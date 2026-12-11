@@ -30,7 +30,9 @@
 #include <fcntl.h>
 #include <sys/sysctl.h>
 #include <net/bpf.h>
+#ifndef __OpenBSD__
 #include <net/ethernet.h>
+#endif /* __OpenBSD__ */
 #include <net/if_dl.h>
 #include <net/route.h>
 #endif /* BFD_BSD */
@@ -54,6 +56,15 @@
 #include "bfd_trace.h"
 #define BUF_SIZ		   1024
 #define SOCK_OPT_PRIO_HIGH 6
+
+#ifdef __OpenBSD__
+#ifndef SA_SIZE
+#define SA_SIZE(sa)                                                                               \
+	((!(sa) || ((struct sockaddr *)(sa))->sa_len == 0)                                        \
+		 ? sizeof(long)                                                                   \
+		 : 1 + ((((struct sockaddr *)(sa))->sa_len - 1) | (sizeof(long) - 1)))
+#endif /* SA_SIZE */
+#endif /* __OpenBSD__ */
 
 /*
  * Prototypes
