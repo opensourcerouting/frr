@@ -3063,12 +3063,12 @@ class Router(Node):
                             if self.pid_exists(int(daemonpid)):
                                 numRunning += 1
                         while wait and numRunning > 0:
-                            sleep(
-                                2,
-                                "{}: waiting for {} daemon to be stopped".format(
-                                    self.name, daemon
-                                ),
-                            )
+                            # Poll for the daemon to exit (up to 2 s)
+                            # instead of always sleeping 2 s.
+                            for _ in range(20):
+                                if not self.pid_exists(int(daemonpid)):
+                                    break
+                                time.sleep(0.1)
 
                             # 2nd round of kill if daemons didn't exit
                             for d in dmns[:-1]:
