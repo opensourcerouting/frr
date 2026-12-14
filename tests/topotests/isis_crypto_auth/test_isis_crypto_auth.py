@@ -188,7 +188,15 @@ def _lsps(router, level):
 
 def _check_lsp_key_ids(router, level, key_id):
     """Every LSP of every router, in the database of router, is signed with key_id."""
-    lsps = _lsps(router, level)
+    # Leave out purged LSPs (remaining lifetime 0, shown as "(age out)"):
+    # they keep the key they were purged with. A router keeps its own purged
+    # LSPs for the maximum LSP lifetime, e.g. the pseudonode LSP from a short
+    # time as DR on a LAN at startup.
+    lsps = {
+        lsp_id: lsp
+        for lsp_id, lsp in _lsps(router, level).items()
+        if not isinstance(lsp.get("holdtime"), str)
+    }
     wrong = {
         lsp_id: lsp.get("authKeyId")
         for lsp_id, lsp in lsps.items()
