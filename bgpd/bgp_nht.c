@@ -863,9 +863,22 @@ static void bgp_nht_ifp_table_handle(struct bgp *bgp,
 	}
 
 	frr_each (bgp_nexthop_cache, table, bnc) {
+		bool ll_match = (bnc->ifindex_ipv6_ll == ifp->ifindex);
+
 		if (!(bnc->nexthop_num == 1 && bnc->nexthop &&
 		      bnc->nexthop->ifindex == ifp->ifindex) &&
-		    (bnc->ifindex_ipv6_ll != ifp->ifindex))
+		    !ll_match)
+			continue;
+
+		/*
+		 * On interface up, only interface-based entries (v6 LL
+		 * peers, interface-only nexthops) can be resolved here.
+		 * An entry that zebra already resolved through a gateway
+		 * on this interface is still valid; rewriting it to an
+		 * interface-only nexthop would drop the gateway. Leave it
+		 * to zebra's NHT updates.
+		 */
+		if (up && !ll_match && bnc->nexthop->type != NEXTHOP_TYPE_IFINDEX)
 			continue;
 
 		bnc->last_update = monotime(NULL);
