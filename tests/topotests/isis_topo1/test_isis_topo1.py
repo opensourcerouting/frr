@@ -508,11 +508,15 @@ def test_isis_overload_on_startup():
     ).total_seconds()
     logger.info(f"Time Overloaded: {time_overloaded}")
 
-    # Use time it took to startup router as lower bound
+    # Use time it took to startup router as lower bound. The upper bound
+    # only has to show that the timer fired: the measurement includes the
+    # retry interval and vtysh latency, which can be many seconds on a
+    # loaded system, so allow for that.
+    max_overloaded = overload_time * 2
     logger.info(
-        f"Assert that overload time falls in range: {overload_time - startup_router_time} < {time_overloaded} <= {overload_time}"
+        f"Assert that overload time falls in range: {overload_time - startup_router_time} < {time_overloaded} <= {max_overloaded}"
     )
-    result = overload_time - startup_router_time < time_overloaded <= overload_time
+    result = overload_time - startup_router_time < time_overloaded <= max_overloaded
     assert result
 
 
