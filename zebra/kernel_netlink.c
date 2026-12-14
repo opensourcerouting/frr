@@ -179,6 +179,15 @@ pthread_mutex_t nlsock_mutex;
 #define NLSOCK_LOCK() pthread_mutex_lock(&nlsock_mutex)
 #define NLSOCK_UNLOCK() pthread_mutex_unlock(&nlsock_mutex)
 
+/* The dplane pthread sends batches on a namespace's netlink_dplane_out
+ * socket, which is embedded in the zebra_ns. The main pthread closes that
+ * socket and frees the zebra_ns when the namespace goes away. The dplane
+ * pthread holds this mutex for a whole kernel_update_multi() call, and the
+ * main pthread takes it to close netlink_dplane_out, so a namespace's socket
+ * (and with it the zebra_ns) cannot go away in the middle of a batch.
+ */
+static pthread_mutex_t nl_dplane_out_mutex;
+
 size_t nl_batch_tx_bufsize;
 char *nl_batch_tx_buf;
 
@@ -1394,23 +1403,28 @@ static void nl_batch_send(struct nl_batch *bth)
 		struct nlsock *nl =
 			kernel_netlink_nlsock_lookup(bth->zns->sock);
 
-		if (IS_ZEBRA_DEBUG_KERNEL)
-			zlog_debug("%s: %s, batch size=%zu, msg cnt=%zu",
-				   __func__, nl->name, bth->curlen,
-				   bth->msgcnt);
-
-		if (netlink_send_msg(nl, bth->buf, bth->curlen) == -1) {
+		if (!nl || nl->sock < 0) {
+			/* The namespace's socket went away */
 			err = true;
-			err_errno = errno;
-		}
+			err_errno = EBADF;
+		} else {
+			if (IS_ZEBRA_DEBUG_KERNEL)
+				zlog_debug("%s: %s, batch size=%zu, msg cnt=%zu", __func__,
+					   nl->name, bth->curlen, bth->msgcnt);
 
-		/*
-		 * If reading the responses fails, nl_batch_read_resp() has
-		 * already marked and moved all of the contexts.
-		 */
-		if (!err) {
-			if (nl_batch_read_resp(bth, nl) == -1)
+			if (netlink_send_msg(nl, bth->buf, bth->curlen) == -1) {
 				err = true;
+				err_errno = errno;
+			}
+
+			/*
+			 * If reading the responses fails, nl_batch_read_resp()
+			 * has already marked and moved all of the contexts.
+			 */
+			if (!err) {
+				if (nl_batch_read_resp(bth, nl) == -1)
+					err = true;
+			}
 		}
 	}
 
@@ -1610,6 +1624,8 @@ void kernel_update_multi(struct dplane_ctx_list_head *ctx_list)
 	dplane_ctx_q_init(&handled_list);
 	nl_batch_init(&batch, &handled_list);
 
+	pthread_mutex_lock(&nl_dplane_out_mutex);
+
 	while (true) {
 		ctx = dplane_ctx_dequeue(ctx_list);
 		if (ctx == NULL)
@@ -1650,6 +1666,8 @@ void kernel_update_multi(struct dplane_ctx_list_head *ctx_list)
 	}
 
 	nl_batch_send(&batch);
+
+	pthread_mutex_unlock(&nl_dplane_out_mutex);
 
 	dplane_ctx_q_init(ctx_list);
 	dplane_ctx_list_append(ctx_list, &handled_list);
@@ -1939,8 +1957,14 @@ void kernel_terminate(struct zebra_ns *zns, bool complete)
 	/* During zebra shutdown, we need to leave the dataplane socket
 	 * around until all work is done.
 	 */
-	if (complete)
+	if (complete) {
+		/* Wait for a batch in progress on this socket to finish; the
+		 * caller may free zns right after this.
+		 */
+		pthread_mutex_lock(&nl_dplane_out_mutex);
 		kernel_nlsock_fini(&zns->netlink_dplane_out);
+		pthread_mutex_unlock(&nl_dplane_out_mutex);
+	}
 }
 
 /*
@@ -1950,6 +1974,7 @@ void kernel_router_init(void)
 {
 	/* Init nlsock hash and lock */
 	pthread_mutex_init(&nlsock_mutex, NULL);
+	pthread_mutex_init(&nl_dplane_out_mutex, NULL);
 	nlsock_hash = hash_create_size(8, kernel_netlink_nlsock_key,
 				       kernel_netlink_nlsock_hash_equal,
 				       "Netlink Socket Hash");
@@ -1963,6 +1988,7 @@ void kernel_router_terminate(void)
 	XFREE(MTYPE_NL_BUF, nl_batch_tx_buf);
 
 	pthread_mutex_destroy(&nlsock_mutex);
+	pthread_mutex_destroy(&nl_dplane_out_mutex);
 
 	hash_clean_and_free(&nlsock_hash, NULL);
 }
