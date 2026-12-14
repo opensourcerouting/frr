@@ -181,9 +181,17 @@ def _ping_across_pes(tgen, v, src_pe="pe1", dst_pe="pe2"):
     """Ping from the host behind src_pe to the host behind dst_pe in VRF v."""
     src_host = tgen.gears[D.host_name(src_pe, v)]
     dst_ip = D.tenant_host(dst_pe, v)
-    out = src_host.run("ping -c3 -w5 {}".format(dst_ip))
-    logger.info("vrf%s %s->%s:\n%s", v, src_pe, dst_pe, out)
-    return "0% packet loss" in out or " 0% packet loss" in out
+
+    def _ping():
+        out = src_host.run("ping -c3 -w5 {}".format(dst_ip))
+        logger.info("vrf%s %s->%s:\n%s", v, src_pe, dst_pe, out)
+        # "\b" so that "100% packet loss" does not match.
+        return re.search(r"\b0% packet loss", out) is not None
+
+    # The type-5 routes for every tenant VRF may still be converging, and
+    # the first packet can be lost to neighbor resolution: retry.
+    ok, _ = topotest.run_and_expect(_ping, True, count=15, wait=2)
+    return ok
 
 
 def _diag_unicast(tgen, v):
