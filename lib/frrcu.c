@@ -59,6 +59,11 @@ struct rcu_thread {
 
 	/* only accessed by thread itself, not atomic */
 	unsigned depth;
+
+	/* set by rcu_thread_unprepare() as its last access to the struct;
+	 * the RCU sweeper then unlinks and frees it.
+	 */
+	_Atomic bool dead;
 };
 DECLARE_ATOMLIST(rcu_threads, struct rcu_thread, head);
 
@@ -230,12 +235,26 @@ void rcu_thread_unprepare(struct rcu_thread *rt)
 	seqlock_acquire(&rt->rcu, &rcu_seq);
 
 	rcu_bump();
-	if (rt != &rcu_thread_main)
-		/* this free() happens after seqlock_release() below */
-		rcu_free_internal(MTYPE_RCU_THREAD, rt, rcu_head);
 
-	rcu_threads_del(&rcu_threads, rt);
+	if (rt == &rcu_thread_main) {
+		rcu_threads_del(&rcu_threads, rt);
+		seqlock_release(&rt->rcu);
+		return;
+	}
+
+	/* Do not unlink rt here.  Once rt is off rcu_threads the sweeper no
+	 * longer waits for it, so a deferred free of rt could run before
+	 * seqlock_release() below writes to rt->rcu.  Instead, release and
+	 * then flag rt as dead; rcu_main() unlinks it and defers the free by
+	 * one more epoch.  rt must not be touched after the store.
+	 */
 	seqlock_release(&rt->rcu);
+	atomic_store_explicit(&rt->dead, true, memory_order_release);
+}
+
+static bool rcu_thread_is_dead(struct rcu_thread *rt)
+{
+	return atomic_load_explicit(&rt->dead, memory_order_acquire);
 }
 
 static void rcu_thread_end(void *rtvoid)
@@ -479,11 +498,20 @@ static void *rcu_main(void *arg)
 			maxwait.tv_nsec -= 1000000000;
 		}
 
-		frr_each (rcu_threads, &rcu_threads, rt)
+		frr_each_safe (rcu_threads, &rcu_threads, rt) {
+			if (rcu_thread_is_dead(rt)) {
+				/* other threads may be walking rcu_threads
+				 * under RCU (rcu_stats), so defer the free.
+				 */
+				rcu_threads_del(&rcu_threads, rt);
+				rcu_free(MTYPE_RCU_THREAD, rt, rcu_head);
+				continue;
+			}
 			if (!seqlock_timedwait(&rt->rcu, rcuval, &maxwait)) {
 				rcu_watchdog(rt);
 				seqlock_wait(&rt->rcu, rcuval);
 			}
+		}
 
 		while ((rh = rcu_heads_pop(&rcu_heads))) {
 			rcu_ops_completed++;
@@ -501,29 +529,34 @@ static void *rcu_main(void *arg)
 
 	/* rcu_shutdown can only be called singlethreaded, and it does a
 	 * pthread_join, so it should be impossible that anything ended up
-	 * on the queue after RCUA_END
+	 * on the queue after RCUA_END.
+	 *
+	 * The exception is the sweeper itself: reaping a dead thread in the
+	 * last round queues its free behind RCUA_END.  No other thread is
+	 * registered any more at this point, so run those now.
 	 */
-#if 1
-	assert(!rcu_heads_first(&rcu_heads));
-#else
 	while ((rh = rcu_heads_pop(&rcu_heads)))
 		if (rh->action->type >= RCUA_FREE)
 			rcu_do(rh);
-#endif
 	return NULL;
 }
 
 void rcu_shutdown(void)
 {
 	static struct rcu_head rcu_head_end;
-	struct rcu_thread *rt = rcu_self();
+	struct rcu_thread *rt = rcu_self(), *it;
+	size_t live = 0;
 	void *retval;
 
 	if (!rcu_active)
 		return;
 
 	rcu_assert_read_locked();
-	assert(rcu_threads_count(&rcu_threads) == 1);
+	/* ended threads may not have been reaped by the sweeper yet */
+	frr_each (rcu_threads, &rcu_threads, it)
+		if (!rcu_thread_is_dead(it))
+			live++;
+	assert(live == 1);
 
 	rcu_enqueue(&rcu_head_end, &rcua_end);
 
@@ -537,6 +570,14 @@ void rcu_shutdown(void)
 	 * ignore the maybe-still-running RCU thread
 	 */
 	if (pthread_join(rcu_pthread, &retval) == 0) {
+		/* single-threaded now: free ended threads not reaped yet */
+		frr_each_safe (rcu_threads, &rcu_threads, it) {
+			if (!rcu_thread_is_dead(it))
+				continue;
+			rcu_threads_del(&rcu_threads, it);
+			XFREE(MTYPE_RCU_THREAD, it);
+		}
+
 		seqlock_acquire_val(&rcu_seq, SEQLOCK_STARTVAL);
 		seqlock_acquire_val(&rt->rcu, SEQLOCK_STARTVAL);
 		rt->depth = 1;
