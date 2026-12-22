@@ -104,3 +104,11 @@ uint64_t bgp_nhc_nnhn_count(struct bgp_nhc *nhc)
 
 	return 0;
 }
+
+void bgp_nhc_bgpid_encode(uint8_t *value, const struct in_addr *router_id, as_t as)
+{
+	uint32_t as_net = htonl(as);
+
+	memcpy(value, router_id, IPV4_MAX_BYTELEN);
+	memcpy(value + IPV4_MAX_BYTELEN, &as_net, sizeof(as_net));
+}

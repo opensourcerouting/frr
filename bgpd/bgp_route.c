@@ -8231,6 +8231,7 @@ void bgp_static_update(struct bgp *bgp, const struct prefix *p,
 	struct bgp_labels labels = {};
 	struct bgp_nhc_tlv *tlv;
 	struct bgp_nhc *nhc;
+	uint8_t nhc_bgpid[BGP_NHC_TLV_BGPID_LEN];
 	uint8_t nh_length = IPV6_MAX_BYTELEN;
 
 	assert(bgp_static);
@@ -8252,9 +8253,10 @@ void bgp_static_update(struct bgp *bgp, const struct prefix *p,
 	nhc->afi = afi;
 	nhc->safi = safi;
 	nhc->nh_length = nh_length;
-	nhc->tlvs_length = IPV4_MAX_BYTELEN;
 
-	tlv = bgp_nhc_tlv_new(BGP_ATTR_NHC_TLV_BGPID, IPV4_MAX_BYTELEN, &bgp->router_id);
+	/* The AS Number is set per peer when the attribute is sent. */
+	bgp_nhc_bgpid_encode(nhc_bgpid, &bgp->router_id, bgp->as);
+	tlv = bgp_nhc_tlv_new(BGP_ATTR_NHC_TLV_BGPID, BGP_NHC_TLV_BGPID_LEN, nhc_bgpid);
 	bgp_nhc_tlv_add(nhc, tlv);
 	bgp_attr_set_nhc(&attr, nhc);
 	/* NHC */
@@ -13309,15 +13311,21 @@ void route_vty_out_detail(struct vty *vty, struct bgp *bgp, struct bgp_dest *bn,
 								       json_nhc_nnhn);
 				} else if (tlv->code == BGP_ATTR_NHC_TLV_BGPID) {
 					struct in_addr router_id;
+					uint32_t as;
 
 					memcpy(&router_id.s_addr, tlv->value,
 					       sizeof(router_id.s_addr));
+					memcpy(&as, tlv->value + IPV4_MAX_BYTELEN, sizeof(as));
+					as = ntohl(as);
 
-					if (!json_paths)
-						vty_out(vty, "      BGPID: %pI4\n", &router_id);
-					else
+					if (!json_paths) {
+						vty_out(vty, "      BGPID: %pI4, AS: %u\n",
+							&router_id, as);
+					} else {
 						json_object_string_addf(json_path, "bgpId", "%pI4",
 									&router_id);
+						json_object_int_add(json_path, "bgpIdAs", as);
+					}
 				}
 			}
 		}
